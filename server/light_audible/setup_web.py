@@ -96,6 +96,8 @@ async def login_finish(
         log.warning("finish_login failed: %s", type(e).__name__)
         return await _render(request, db, error="Audible sign-in failed. Start again and retry.")
     await account.save_auth(db, settings, auth)
+    # Conversions paused for sign-in can run again.
+    request.app.state.work_available.set()
     try:
         await request.app.state.after_login(db, settings)
     except Exception as e:

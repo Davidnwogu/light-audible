@@ -125,3 +125,10 @@ async def test_finish_login_survives_after_login_failure(client, app, fake_login
     assert (await _account(app)).status == "ok"
     assert "Signed in. Your library couldn&#39;t be loaded yet" in resp.text or "couldn't be loaded yet" in resp.text
     assert "refresh it from the phone" in resp.text
+
+
+async def test_finish_login_wakes_worker(client, app, fake_login, after_login_calls):
+    app.state.work_available.clear()
+    await client.post("/setup/login/start", headers=GOOD)
+    await client.post("/setup/login/finish", headers=GOOD, data={"redirect_url": GOOD_URL})
+    assert app.state.work_available.is_set()

@@ -129,6 +129,8 @@ async def get_book(
     db: AsyncSession = Depends(get_session),
     _device: Device = Depends(pairing.require_device),
 ):
+    # The phone polls this while a book converts: let the worker check for queued work.
+    request.app.state.work_available.set()
     book = await db.get(Book, asin)
     if book is None:
         return _not_found()
@@ -193,6 +195,7 @@ async def prepare_book(
         conv.started_at = None
         conv.finished_at = None
         await db.commit()
+        request.app.state.work_available.set()
         return _book_state(book, conv)
 
     if conv.status == "ready":
@@ -210,6 +213,7 @@ async def prepare_book(
         }
 
     await db.commit()
+    request.app.state.work_available.set()  # after commit, so the worker sees the queued row
     return _book_state(book, conv)
 
 

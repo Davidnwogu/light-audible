@@ -35,6 +35,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.audible_factory,
             app.state.storage,
             clock=clock,
+            work_available=app.state.work_available,
         )
         task = asyncio.create_task(worker.run_forever())
         try:
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    app.state.work_available = asyncio.Event()  # wakes the conversion worker
 
     app.state.login = audible_login
     app.state.audible_factory = RealAudibleSession
