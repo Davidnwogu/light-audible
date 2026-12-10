@@ -187,7 +187,35 @@ async def test_needs_sign_in_leaves_row_queued(db, worker, signed_in):
     assert (conv.status, conv.attempts, conv.started_at) == ("preparing", 0, None)
 
 
-async def test_run_forever_survives_run_once_errors(worker, monkeypatch):
+async def _stop(task: asyncio.Task) -> None:
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_idle_worker_sleeps_until_woken(worker, monkeypatch):
+    calls = 0
+
+    async def no_work():
+        nonlocal calls
+        calls += 1
+        return False
+
+    monkeypatch.setattr(worker, "run_once", no_work)
+    task = asyncio.create_task(worker.run_forever())
+    try:
+        await asyncio.sleep(0.1)
+        assert calls == 1  # checked the queue once, then went idle: no polling
+        worker.wake()
+        await asyncio.sleep(0.05)
+        assert calls == 2
+        await asyncio.sleep(0.1)
+        assert calls == 2
+    finally:
+        await _stop(task)
+
+
+async def test_worker_survives_run_once_errors(worker, monkeypatch):
     calls = 0
 
     async def flaky():
@@ -195,15 +223,18 @@ async def test_run_forever_survives_run_once_errors(worker, monkeypatch):
         calls += 1
         if calls == 1:
             raise RuntimeError("db down")
-        if calls == 3:
-            raise SystemExit  # stop the loop
         return False
 
     monkeypatch.setattr(worker, "run_once", flaky)
-    worker.idle_sleep_s = 0
-    with pytest.raises(SystemExit):
-        await worker.run_forever()
-    assert calls == 3
+    task = asyncio.create_task(worker.run_forever())
+    try:
+        await asyncio.sleep(0.05)
+        worker.wake()
+        await asyncio.sleep(0.05)
+        assert calls == 2
+        assert not task.done()
+    finally:
+        await _stop(task)
 
 
 async def test_recover_stuck(db):
@@ -320,23 +351,36 @@ async def test_finish_and_transient_do_not_touch_non_preparing_rows(db, worker):
     assert (conv.status, conv.attempts) == ("ready", 0)
 
 
-async def test_run_forever_recovers_stuck_rows_without_restart(db, worker, monkeypatch):
-    await seed(db, status="preparing", started_at=NOW - timedelta(minutes=31))
-
+async def test_wake_recovers_stuck_rows_without_restart(db, worker, monkeypatch):
     async def no_work():
         return False
 
     monkeypatch.setattr(worker, "run_once", no_work)
-    worker.idle_sleep_s = 0.01
     worker.recover_interval_s = 0
     task = asyncio.create_task(worker.run_forever())
     try:
-        for _ in range(100):
+        await asyncio.sleep(0.05)
+        await seed(db, status="preparing", started_at=NOW - timedelta(minutes=31))
+        worker.wake()
+        for _ in range(50):
             await asyncio.sleep(0.02)
             if (await reload(db, Conversion, "B1")).started_at is None:
                 break
     finally:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        await _stop(task)
     assert (await reload(db, Conversion, "B1")).started_at is None
+
+
+async def test_lifespan_worker_wakes_on_app_signal(db, settings, fake, signed_in):
+    fake.license_errors["B1"] = LicenseDenied("Not entitled")
+    app = create_app(settings)
+    app.state.audible_factory = lambda auth: fake
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.3)  # the worker finds an empty queue and goes idle
+        await seed(db, status="preparing")
+        app.state.work_available.set()
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            if await reload(db, Conversion, "B1") is None:
+                break
+    assert await reload(db, Conversion, "B1") is None

@@ -179,3 +179,17 @@ async def test_ready_book_playable_while_signed_out(client, db, storage_on_app, 
     assert prep.status_code == 200 and prep.json()["status"] == "ready" and "url" in prep.json()
     got = await client.get("/api/books/B1", headers=headers)
     assert got.status_code == 200 and got.json()["status"] == "ready"
+
+
+async def test_prepare_wakes_worker(client, app, db, headers, signed_in):
+    await seed(db)
+    app.state.work_available.clear()
+    await client.post("/api/books/B1/prepare", headers=headers)
+    assert app.state.work_available.is_set()
+
+
+async def test_get_book_wakes_worker(client, app, db, fake, headers, signed_in):
+    await seed(db, status="preparing")
+    app.state.work_available.clear()
+    await client.get("/api/books/B1", headers=headers)
+    assert app.state.work_available.is_set()

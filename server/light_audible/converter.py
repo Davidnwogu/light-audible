@@ -131,26 +131,37 @@ class Worker:
         audible_factory: SessionFactory,
         storage: Storage,
         clock: Callable[[], datetime] = _utcnow,
+        work_available: asyncio.Event | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
         self.audible_factory = audible_factory
         self.storage = storage
         self.clock = clock
-        self.idle_sleep_s = 2.0
+        # Set when there may be work. The worker sleeps on it instead of polling the
+        # database, so the server and database can sleep on hosts that bill by usage.
+        self.work_available = work_available if work_available is not None else asyncio.Event()
         self.recover_interval_s = 300.0
         self._last_recover: float | None = None
 
+    def wake(self) -> None:
+        self.work_available.set()
+
     async def run_forever(self) -> None:
         while True:
-            try:
-                worked = await self.run_once()
-            except Exception:
-                log.exception("conversion worker iteration failed")
-                worked = False
-            if not worked:
-                await self._maybe_recover()
-                await asyncio.sleep(self.idle_sleep_s)
+            # Clear before draining, so a wake that arrives mid-drain is not lost.
+            self.work_available.clear()
+            await self._maybe_recover()
+            while await self._run_once_logged():
+                pass
+            await self.work_available.wait()
+
+    async def _run_once_logged(self) -> bool:
+        try:
+            return await self.run_once()
+        except Exception:
+            log.exception("conversion worker iteration failed")
+            return False
 
     async def _maybe_recover(self) -> None:
         now = time.monotonic()
